@@ -65,7 +65,11 @@ func (group *dhGroup) keygenHKDFSHA256AES128(theirPublic *big.Int, myPrivate *bi
 	if err != nil {
 		return nil, err
 	}
-	sharedSecretBytes := sharedSecret.Bytes()
+	// The shared secret is an element of the 1024-bit group and must be fed to
+	// HKDF in its fixed 128-byte big-endian form, as the Secret Service daemons
+	// (gnome-keyring, KeePassXC, ...) do. big.Int.Bytes drops leading zero
+	// bytes, which gave a different AES key for about 1 session in 256.
+	sharedSecretBytes := sharedSecret.FillBytes(make([]byte, (group.p.BitLen()+7)/8))
 
 	r := hkdf.New(sha256.New, sharedSecretBytes, nil, nil)
 
