@@ -2,7 +2,12 @@ package secretservice
 
 import (
 	"crypto/aes"
+	"crypto/sha256"
+	"io"
+	"math/big"
 	"testing"
+
+	"golang.org/x/crypto/hkdf"
 
 	"github.com/stretchr/testify/require"
 )
@@ -31,6 +36,40 @@ func TestKeygen(t *testing.T) {
 	theirKey, err := group.keygenHKDFSHA256AES128(myPublic, theirPrivate)
 	require.NoError(t, err)
 	require.Equal(t, myKey, theirKey)
+}
+
+// TestKeygenKeepsLeadingZeroBytes checks the key against HKDF over the fixed
+// 128-byte shared secret when that secret starts with a zero byte. The daemon
+// side always uses the fixed width, so a shortened secret gives a key it
+// cannot use.
+func TestKeygenKeepsLeadingZeroBytes(t *testing.T) {
+	group := rfc2409SecondOakleyGroup()
+	size := (group.p.BitLen() + 7) / 8
+	myPrivate := big.NewInt(0x1234567)
+
+	var theirPublic, shared *big.Int
+	for y := int64(2); y < 100000; y++ {
+		candidate := big.NewInt(y)
+		secret := new(big.Int).Exp(candidate, myPrivate, group.p)
+		if len(secret.Bytes()) < size {
+			theirPublic, shared = candidate, secret
+			break
+		}
+	}
+	require.NotNil(t, theirPublic, "no shared secret with a leading zero byte found")
+
+	key, err := group.keygenHKDFSHA256AES128(theirPublic, myPrivate)
+	require.NoError(t, err)
+
+	want := make([]byte, 16)
+	_, err = io.ReadFull(hkdf.New(sha256.New, shared.FillBytes(make([]byte, size)), nil, nil), want)
+	require.NoError(t, err)
+	require.Equal(t, want, key)
+
+	shortened := make([]byte, 16)
+	_, err = io.ReadFull(hkdf.New(sha256.New, shared.Bytes(), nil, nil), shortened)
+	require.NoError(t, err)
+	require.NotEqual(t, shortened, key)
 }
 
 func TestEncryption(t *testing.T) {
